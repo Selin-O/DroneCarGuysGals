@@ -126,11 +126,51 @@ def main():
     while True:
         # ✅ Live camera feed always showing
         ret, frame = cap.read()
-        if ret:
-            cv2.imshow("Drone Camera", frame)
+        if not ret:
+            continue
+
+        # --- APRILTAG DETECTION LOGIC ---
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        detections = detector.detect(gray)
+
+        if len(detections) > 0:
+            for det in detections:
+                (cX, cY) = det.center
+                cv2.circle(frame, (int(cX), int(cY)), 8, (0, 255, 0), -1)
+                cv2.putText(frame, f"Tag ID: {det.tag_id}", (int(cX) - 20, int(cY) - 20),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+
+                frame_center = (frame.shape[1] / 2, frame.shape[0] / 2)
+                offset_x = cX - frame_center[0]
+                offset_y = cY - frame_center[1]
+
+                print(f"🎯 Detected Tag {det.tag_id} | Offset X={offset_x:.1f}, Y={offset_y:.1f}")
+
+                if abs(offset_x) < CENTER_TOL_PX and abs(offset_y) < CENTER_TOL_PX:
+                    print("✅ Tag centered.")
+                    safe_override('yaw', 1500)
+                elif offset_x < -CENTER_TOL_PX:
+                    print("⬅️ Move Left")
+                    safe_override('yaw', 1400)
+                elif offset_x > CENTER_TOL_PX:
+                    print("➡️ Move Right")
+                    safe_override('yaw', 1600)
+                elif offset_y < -CENTER_TOL_PX:
+                    print("⬆️ Move Up")
+                    safe_override('throttle', 1600)
+                elif offset_y > CENTER_TOL_PX:
+                    print("⬇️ Move Down")
+                    safe_override('throttle', 1400)
+        else:
+            cv2.putText(frame, "No AprilTags detected", (30, 30),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+
+        # --- SHOW CAMERA FEED ---
+        cv2.imshow("Drone Camera", frame)
         if cv2.waitKey(1) & 0xFF == ord('q'):
             break
 
+        # --- VOICE COMMAND LISTENING ---
         keyword = listen_for_keyword(["observing mode", "interaction mode", "stop"])
 
         if keyword == "interaction mode":
@@ -192,7 +232,6 @@ def main():
 
         # --- INTERACTION MODE ---
         if mode == "interaction":
-            # ✅ ensure transcript is printed and locked before asking Gemini
             word_count = len(conversation_log.split())
             print(f"📄 Transcript captured ({word_count} words).")
             if word_count == 0:
@@ -203,7 +242,6 @@ def main():
             print("💬 Entering INTERACTION mode — generating interview questions...")
             print("🧾 Transcript preview:", conversation_log.strip()[-300:])
 
-            # --- Build prompt for Gemini ---
             prompt = (
                 "You are a thoughtful journalist drone. Based on the following transcript, "
                 "generate 3 short, natural, emotionally engaging follow-up questions as if "
@@ -211,7 +249,6 @@ def main():
                 f"Transcript:\n{conversation_log.strip()}\n\nQuestions:"
             )
 
-            # --- Send to Gemini ---
             print("📡 Sending transcript to Gemini...")
             payload = {"contents": [{"parts": [{"text": prompt}]}]}
             try:
@@ -226,7 +263,6 @@ def main():
                 print("⚠️ Gemini API error:", e)
                 questions_text = ""
 
-            # --- Validate response ---
             if not questions_text:
                 print("⚠️ Gemini returned no questions.")
                 mode = "idle"
@@ -234,13 +270,11 @@ def main():
 
             print("\n🧠 Gemini Questions:\n", questions_text)
 
-            # --- Parse into list (split lines or numbers) ---
             questions = [
                 q.strip("1234567890.:-) ") for q in questions_text.split("\n")
                 if q.strip()
             ]
 
-            # --- Ask each question one-by-one ---
             for q in questions:
                 print(f"🎤 Drone asks: {q}")
                 tts_play(q)
@@ -254,7 +288,6 @@ def main():
             print("✅ Interaction complete. Returning to idle mode.")
             mode = "idle"
 
-    # Cleanup
     clear_overrides()
     cap.release()
     cv2.destroyAllWindows()
